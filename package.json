@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.30.0",
-    "pdfjs-dist": "4.10.38",
+    "pdfjs-dist": "6.2.108",
     "zod": "4.4.3"
   },
   "bin": {

@@ -18,14 +18,19 @@ const TAX = String.raw`(?:[A-Z][A-Z0-9 ()\.%]{0,8}|\d{1,2}%)`;
 // so the regex cannot bridge across unrelated rows.
 const MERCADONA_ITEM_RE = new RegExp(
   String.raw`(?<desc>[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9 \t\.\-/():,°ª%&'+]{0,120}?)[ \t]+` +
-  String.raw`(?<units>[0-9]+(?:[.,][0-9]+)?)[ \t]+` +
-  String.raw`(?<pu>${NUM})[ \t]+` +
-  String.raw`(?<bi>${NUM})[ \t]+` +
-  String.raw`(?<tax>${TAX})[ \t]+` +
-  String.raw`(?<cuota>${NUM})[ \t]+` +
-  String.raw`(?<imp>${NUM})`,
+    String.raw`(?<units>[0-9]+(?:[.,][0-9]+)?)[ \t]+` +
+    String.raw`(?<pu>${NUM})[ \t]+` +
+    String.raw`(?<bi>${NUM})[ \t]+` +
+    String.raw`(?<tax>${TAX})[ \t]+` +
+    String.raw`(?<cuota>${NUM})[ \t]+` +
+    String.raw`(?<imp>${NUM})`,
   "g",
 );
+
+// Redaction tokens that must never appear in a product description.
+// These are produced by PII-sanitization layers (phone, email, url, fiscal IDs).
+const REDACTION_TOKEN_RE =
+  /\[(?:PHONE|EMAIL|URL|NIF|CIF|CUIT|RUT|NIT|RFC|RUC|IBAN)(?:-\d+)?\]/;
 
 // desc fragments we never want to match as a product. They appear in
 // headers, footers, address blocks, and trust-boundary blurbs.
@@ -62,6 +67,7 @@ function isPlausibleDescription(desc) {
   const trimmed = desc.trim();
   if (trimmed.length < 3) return false;
   if (trimmed.length > 60) return false;
+  if (REDACTION_TOKEN_RE.test(trimmed)) return false;
   // Reject any description that looks like a header/footer/address fragment.
   const upper = trimmed.toUpperCase();
   for (const kw of FORBIDDEN_DESC) {
@@ -155,5 +161,3 @@ export function parseMercadonaLines(rawText) {
     },
   };
 }
-
-export const _internal = { MERCADONA_ITEM_RE, isPlausibleDescription, FORBIDDEN_DESC };

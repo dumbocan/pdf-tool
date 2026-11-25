@@ -9,14 +9,24 @@ function fixture50Items() {
     "Descripción Unid. P.Unitario B.Imp. IGIC Cuota IGIC Importe",
   ];
   const items = [
-    ["PARKING (19:07:00 - 20:12:00)", "1", "0,0000", "0,0000", "EX", "0,0000", "0,0000"],
+    [
+      "PARKING (19:07:00 - 20:12:00)",
+      "1",
+      "0,0000",
+      "0,0000",
+      "EX",
+      "0,0000",
+      "0,0000",
+    ],
     ["BEBIDA AVENA", "1", "6,0000", "6,0000", "EX", "0,0000", "6,0000"],
     ["LECHE DESN P6", "1", "5,2200", "5,2200", "EX", "0,0000", "5,2200"],
     ["MINI CARITA CACAO", "1", "1,4000", "1,4000", "EX", "0,0000", "1,4000"],
     ["COPO INTEGRAL CHOCO", "1", "2,3500", "2,3500", "EX", "0,0000", "2,3500"],
   ];
   for (const row of items) {
-    lines.push(`${row[0]} ${row[1]} ${row[2]} ${row[3]} ${row[4]} ${row[5]} ${row[6]}`);
+    lines.push(
+      `${row[0]} ${row[1]} ${row[2]} ${row[3]} ${row[4]} ${row[5]} ${row[6]}`,
+    );
   }
   lines.push("TOTAL (€) 19,1700 0,00 19,1700");
   lines.push("Total Factura 19,17€");
@@ -36,7 +46,10 @@ test("parser detects Mercadona line items and skips headers", () => {
   const result = parseMercadonaLines(fixture50Items());
   assert.equal(result.stats.lineItemsDetected, 5);
   assert.equal(result.stats.lineItemsSkipped, 0);
-  assert.equal(result.lineItems[0].description, "PARKING (19:07:00 - 20:12:00)");
+  assert.equal(
+    result.lineItems[0].description,
+    "PARKING (19:07:00 - 20:12:00)",
+  );
   assert.equal(result.lineItems[1].unit_price_eur, 6);
   assert.equal(result.lineItems[4].total_eur, 2.35);
   assert.equal(result.stats.sumLineItemTotals, 14.97);
@@ -58,7 +71,10 @@ test("parser extracts items from a single-line, multi-space PDF dump (pdfjs outp
   ].join("\n");
   const result = parseMercadonaLines(text);
   assert.equal(result.stats.lineItemsDetected, 4);
-  assert.equal(result.lineItems[0].description, "PARKING (19:07:00 - 20:12:00)");
+  assert.equal(
+    result.lineItems[0].description,
+    "PARKING (19:07:00 - 20:12:00)",
+  );
   assert.equal(result.lineItems[1].description, "BEBIDA AVENA");
   assert.equal(result.lineItems[2].description, "PAVO A TACOS");
   assert.equal(result.lineItems[3].description, "CEBOLLA TUBO");
@@ -132,14 +148,29 @@ test("parser sums totals with two-decimal rounding", () => {
 });
 
 test("parser skips the line item header row Descripción Unid. P.Unitario...", () => {
-  const text = "Descripción Unid. P.Unitario B.Imp. IGIC Cuota IGIC Importe BEBIDA AVENA 1 6,0000 6,0000 EX 0,0000 6,0000";
+  const text =
+    "Descripción Unid. P.Unitario B.Imp. IGIC Cuota IGIC Importe BEBIDA AVENA 1 6,0000 6,0000 EX 0,0000 6,0000";
   const result = parseMercadonaLines(text);
   assert.equal(result.stats.lineItemsDetected, 1);
   assert.equal(result.lineItems[0].description, "BEBIDA AVENA");
 });
 
 test("parser skips the total row TOTAL (€) ... Total Factura", () => {
-  const text = "BEBIDA AVENA 1 6,0000 6,0000 EX 0,0000 6,0000 TOTAL (€) 6,0000 0,00 6,0000 Total Factura 6,00€";
+  const text =
+    "BEBIDA AVENA 1 6,0000 6,0000 EX 0,0000 6,0000 TOTAL (€) 6,0000 0,00 6,0000 Total Factura 6,00€";
   const result = parseMercadonaLines(text);
   assert.equal(result.stats.lineItemsDetected, 1);
+});
+
+test("parser rejects line items whose description contains redaction tokens", () => {
+  const text = [
+    "ATÚN CLARO GIRAS PK[PHONE],0000 4,0000 EX 0,0000 4,0000",
+    "BEBIDA AVENA 1 6,0000 6,0000 EX 0,0000 6,0000",
+    "LECHE DESN P[EMAIL],1000 5,1000 EX 0,0000 5,1000",
+    "JAMÓN COCIDO P[URL],3500 3,3500 EX 0,0000 3,3500",
+    "AGUA MINERAL [NIF-1] 1 0,5000 0,5000 EX 0,0000 0,5000",
+  ].join("\n");
+  const result = parseMercadonaLines(text);
+  assert.equal(result.stats.lineItemsDetected, 1);
+  assert.equal(result.lineItems[0].description, "BEBIDA AVENA");
 });
