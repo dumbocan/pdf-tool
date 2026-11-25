@@ -8,8 +8,9 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-    import { extractTextFromPdf, enrichInvoiceFields } from "./extract.js";
-    import { providerById } from "./providers.js";
+import { extractTextFromPdf, enrichInvoiceFields } from "./extract.js";
+import { providerById } from "./providers.js";
+import { filterNoise } from "./ocr-noise-filter.js";
 
     // Los parsers de proveedor se cargan con cache-busting por mtime: si la web
     // genera un parser nuevo (POST /generate-parser), el siguiente proceso ya lo
@@ -35,30 +36,30 @@ export async function listPdfFiles(folder) {
 }
 
 export async function ocrPdf(pdfPath) {
-  // Scanned PDFs have no text layer: render each page to PNG (poppler) and run
-  // tesseract (Spanish+English) to recover text. Returns "" on any failure.
+  // Scanned PDFs have no text layer: re-rasterize each page from the NATIVE PDF
+  // at ~3000px (pdftoppm -scale-to; a 1654px render loses boxed form cells like
+  // Impuesto/Total — measured by the owner's bench), then run tesseract with
+  // --psm 3 explicit and OMP_THREAD_LIMIT=1 (same measurement), collecting words
+  // via TSV so the noise filter can drop table-border glyphs and ligature dashes
+  // without losing real labels. Returns the kept words rejoined as text.
   const { execFileSync } = await import("node:child_process");
-  const { mkdtemp, rm, readdir: readDir } = await import("node:fs/promises");
-  const { readFileSync: readSync } = await import("node:fs");
+  const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const dir = await mkdtemp(path.join(tmpdir(), "pdf-ocr-"));
   try {
-    execFileSync("pdftoppm", ["-r", "300", "-png", pdfPath, path.join(dir, "page")], { stdio: "ignore" });
-    const pages = (await readDir(dir)).filter((f) => f.endsWith(".png")).sort();
+    const pageCount = pdfPageCount(pdfPath, execFileSync);
+    const tesseractEnv = { ...process.env, OMP_THREAD_LIMIT: "1" };
     const parts = [];
-    for (const page of pages) {
-      const outBase = path.join(dir, page.replace(/\.png$/, ""));
+    for (let page = 1; page <= pageCount; page += 1) {
+      const outBase = path.join(dir, `page-${page}`);
       try {
-        execFileSync("tesseract", [path.join(dir, page), outBase, "-l", "spa+eng"], { stdio: "ignore" });
-        parts.push(readSync(outBase + ".txt", "utf8"));
+        // Per-page raster keeps memory bounded at 3000px; scale-to follows the
+        // anomi recipe exactly and never re-scales a previously rasterized PNG.
+        execFileSync("pdftoppm", ["-f", String(page), "-l", String(page), "-r", "150",
+          "-scale-to", "3000", "-png", "-singlefile", pdfPath, outBase], { stdio: "ignore" });
+        parts.push(ocrRasterToText(outBase, tesseractEnv, execFileSync));
       } catch {
-        // Spanish pack may be missing (e.g. default Windows install): retry English.
-        try {
-          execFileSync("tesseract", [path.join(dir, page), outBase, "-l", "eng"], { stdio: "ignore" });
-          parts.push(readSync(outBase + ".txt", "utf8"));
-        } catch {
-          // page OCR failed; keep going with the rest
-        }
+        // page rasterization/OCR failed; keep going with the rest
       }
     }
     return parts.join("\n\n");
@@ -67,6 +68,51 @@ export async function ocrPdf(pdfPath) {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function pdfPageCount(pdfPath, execFileSyncImpl) {
+  const output = String(execFileSyncImpl("pdfinfo", [pdfPath]));
+  const match = output.match(/Pages:\s*(\d+)/);
+  if (!match) throw new Error("pdfinfo could not report a page count");
+  return Number(match[1]);
+}
+
+function ocrRasterToText(outBase, tesseractEnv, execFileSyncImpl) {
+  const baseArgs = [outBase + ".png", "stdout", "--psm", "3", "tsv"];
+  let tsv;
+  try {
+    tsv = execFileSyncImpl("tesseract", [...baseArgs, "-l", "spa+eng"], { stdio: ["ignore", "pipe", "ignore"], env: tesseractEnv }).toString("utf8");
+  } catch {
+    // Spanish pack may be missing (e.g. default Windows install): retry English.
+    tsv = execFileSyncImpl("tesseract", [...baseArgs, "-l", "eng"], { stdio: ["ignore", "pipe", "ignore"], env: tesseractEnv }).toString("utf8");
+  }
+  return tsvToFilteredText(tsv);
+}
+
+/** Parse Tesseract TSV (level 5 = word rows), applying the bench noise filter,
+ *  and return the kept words rejoined line by line (same flat-text contract). */
+export function tsvToFilteredText(tsv) {
+  const rows = [];
+  for (const line of String(tsv).split(/\r?\n/)) {
+    const c = line.split("\t");
+    if (c.length < 12 || c[0] !== "5" || !Number.isFinite(Number(c[10]))) continue;
+    rows.push({
+      text: c[11],
+      box: [Number(c[6]), Number(c[7]), Number(c[6]) + Number(c[8]), Number(c[7]) + Number(c[9])],
+      conf: Number(c[10]),
+      page: Number(c[2]),
+      block: Number(c[3]),
+      par: Number(c[4]),
+      line: Number(c[5]),
+    });
+  }
+  const grouped = new Map();
+  for (const t of filterNoise(rows)) {
+    const key = `${t.block}:${t.par}:${t.line}`;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(t.text);
+  }
+  return [...grouped.values()].map((words) => words.join(" ")).join("\n");
 }
 
 export async function scanFolder(folder, { useOcr = false, useLlm = false, onProgress } = {}) {
